@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Mercury.Tests/Mercury.Tests.csproj" />
+  <Project Path="Mercury/Mercury.csproj" />
+</Solution>
