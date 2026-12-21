@@ -1,6 +1,8 @@
 using Mercury.Infrastructure;
 using Mercury.Services;
 using Mercury.Workers;
+using Mercury.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -16,6 +18,14 @@ builder.Services.AddHostedService<TelegramBotHostedService>();
 builder.Services.AddHostedService<MarketMonitoringWorker>();
 builder.Services.AddSingleton<AlertStore>();
 builder.Services.AddSingleton<PolymarketClient>();
+builder.Services.AddDbContextFactory<MercuryDbContext>(options =>
+    options.UseNpgsql(builder.Configuration.GetConnectionString("Mercury")));
 
 var host = builder.Build();
+
+await using (var db = await host.Services.GetRequiredService<IDbContextFactory<MercuryDbContext>>().CreateDbContextAsync())
+{
+    await db.Database.MigrateAsync();
+}
+
 host.Run();
