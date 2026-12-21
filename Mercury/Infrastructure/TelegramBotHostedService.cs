@@ -1,32 +1,36 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using Mercury.Infrastructure.Telegram.Alerts;
+using Mercury.Services;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
-using Mercury.Services;
 
 namespace Mercury.Infrastructure;
 
-public sealed class TelegramBotHostedService( ITelegramBotClient bot, ILogger<TelegramBotHostedService> logger) : BackgroundService
+public sealed class TelegramBotHostedService : BackgroundService
 {
+    private readonly ITelegramBotClient _bot;
+    private readonly AlertStore _alertStore;
+    private readonly PolymarketClient _polymarket;
+    private readonly ILogger<TelegramBotHostedService> _logger;
     private readonly ConcurrentDictionary<long, AlertConversation> _conversations = new();
-    private readonly ConcurrentDictionary<long, int> _confirmationMessageIds = new();
-    private readonly ConcurrentBag<SavedAlert> _savedAlerts = new();
+
+    public TelegramBotHostedService(ITelegramBotClient bot, AlertStore alertStore, PolymarketClient polymarket, ILogger<TelegramBotHostedService> logger)
+    {
+        _bot = bot;
+        _alertStore = alertStore;
+        _polymarket = polymarket;
+        _logger = logger;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var me = await bot.GetMe(stoppingToken);
-
-        logger.LogInformation("Telegram bot {Username} started", me.Username);
-
-        bot.StartReceiving(
-            HandleUpdateAsync,
-            HandlePollingErrorAsync,
-            new ReceiverOptions(),
-            stoppingToken);
+        var me = await _bot.GetMe(stoppingToken);
+        _logger.LogInformation("Telegram bot {Username} started", me.Username);
+        _bot.StartReceiving(HandleUpdateAsync, HandlePollingErrorAsync, new ReceiverOptions(), stoppingToken);
 
         try
         {
@@ -35,7 +39,6 @@ public sealed class TelegramBotHostedService( ITelegramBotClient bot, ILogger<Te
         catch (OperationCanceledException)
             when (stoppingToken.IsCancellationRequested)
         {
-            // Normal shutdown.
         }
     }
 
@@ -43,18 +46,8 @@ public sealed class TelegramBotHostedService( ITelegramBotClient bot, ILogger<Te
     {
         if (update.CallbackQuery is { } callbackQuery)
         {
-            logger.LogInformation("User {UserId} selected {Option}", callbackQuery.From.Id, callbackQuery.Data);
-
-            if (callbackQuery.Data is "yes" or "no")
-            {
-                await HandleConfirmationAsync(botClient, callbackQuery, cancellationToken);
-                return;
-            }
-
-            await botClient.AnswerCallbackQuery(
-                callbackQuery.Id,
-                text: $"You selected {callbackQuery.Data}",
-                cancellationToken: cancellationToken);
+            _logger.LogInformation("User {UserId} selected {Option}", callbackQuery.From.Id, callbackQuery.Data);
+            await HandleButtonAsync(botClient, callbackQuery, cancellationToken);
             return;
         }
 
@@ -65,192 +58,278 @@ public sealed class TelegramBotHostedService( ITelegramBotClient bot, ILogger<Te
 
         var chatId = message.Chat.Id;
         var command = message.Text?.Split(' ', 2)[0].Split('@')[0];
-
-        if (command != "/cancel"
-            && _conversations.TryGetValue(chatId, out var pending)
-            && pending.Step == AlertStep.Confirmation)
-        {
-            await SendConfirmationAsync(botClient, chatId, pending, cancellationToken);
-            return;
-        }
-
-        if (message.Text is not { } messageText)
-        {
-            return;
-        }
-
-        if (command == "/start")
-        {
-            var keyboard = new InlineKeyboardMarkup(
-                new[]
-                {
-                    new[]
-                    {
-                        InlineKeyboardButton.WithCallbackData(
-                            "Option 1", "option_1")
-                    },
-                    new[]
-                    {
-                        InlineKeyboardButton.WithCallbackData(
-                            "Option 2", "option_2")
-                    },
-                    new[]
-                    {
-                        InlineKeyboardButton.WithCallbackData(
-                            "Option 3", "option_3")
-                    }
-                });
-
-            await botClient.SendMessage(
-                chatId: chatId,
-                text: "Hello! Welcome to Mercury.\n\nPlease choose an option:",
-                replyMarkup: keyboard,
-                cancellationToken: cancellationToken);
-            return;
-        }
-
-        if (command == "/alert")
-        {
-            _confirmationMessageIds.TryRemove(chatId, out _);
-            _conversations[chatId] = new AlertConversation(AlertStep.Slug);
-            await botClient.SendMessage(
-                chatId: chatId,
-                text: "Send the Polymarket slug or link.",
-                cancellationToken: cancellationToken);
-            return;
-        }
-
         if (command == "/cancel")
         {
-            _confirmationMessageIds.TryRemove(chatId, out _);
             _conversations.TryRemove(chatId, out _);
-            await botClient.SendMessage(
-                chatId: chatId,
-                text: "Alert cancelled.",
-                cancellationToken: cancellationToken);
+            await botClient.SendMessage(chatId: chatId, text: "Alert cancelled.", cancellationToken: cancellationToken);
             return;
         }
 
         if (_conversations.TryGetValue(chatId, out var conversation))
         {
-            await HandleAlertResponse(
-                botClient,
-                chatId,
-                messageText,
-                conversation,
-                cancellationToken);
+            if (conversation.Step is not (AlertStep.Slug or AlertStep.Threshold))
+            {
+                await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
+                return;
+            }
         }
-    }
 
-    private async Task HandleConfirmationAsync(ITelegramBotClient botClient, CallbackQuery callbackQuery, CancellationToken cancellationToken)
-    {
-        var message = callbackQuery.Message;
-
-        if (message is null
-            || !_confirmationMessageIds.TryGetValue(message.Chat.Id, out var confirmationMessageId)
-            || confirmationMessageId != message.Id
-            || !_confirmationMessageIds.TryRemove(message.Chat.Id, out _)
-            || !_conversations.TryRemove(message.Chat.Id, out var conversation))
+        if (command == "/start")
         {
-            await botClient.AnswerCallbackQuery(
-                callbackQuery.Id,
-                text: "This confirmation is no longer active.",
-                cancellationToken: cancellationToken);
+            var keyboard = new InlineKeyboardMarkup(new[]
+            {
+                new[] { InlineKeyboardButton.WithCallbackData("Option 1", "option_1") },
+                new[] { InlineKeyboardButton.WithCallbackData("Option 2", "option_2") },
+                new[] { InlineKeyboardButton.WithCallbackData("Option 3", "option_3") }
+            });
+            await botClient.SendMessage(chatId: chatId, text: "Hello! Welcome to Mercury.\n\nPlease choose an option:", replyMarkup: keyboard, cancellationToken: cancellationToken);
             return;
         }
 
-        var confirmed = callbackQuery.Data == "yes";
-
-        if (confirmed)
+        if (command == "/alert")
         {
-            _savedAlerts.Add(new SavedAlert(
-                message.Chat.Id,
-                conversation.Slug!,
-                conversation.Direction!,
-                conversation.Threshold!.Value));
+            var started = new AlertConversation(AlertStep.Slug);
+            _conversations[chatId] = started;
+            await SendPromptAsync(botClient, chatId, started, cancellationToken);
+            return;
         }
 
+        if (conversation is null)
+        {
+            return;
+        }
+
+        if (message.Text is not { } messageText)
+        {
+            await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
+            return;
+        }
+
+        await HandleTextAsync(botClient, chatId, messageText, conversation, cancellationToken);
+    }
+
+    private async Task HandleTextAsync(ITelegramBotClient botClient, long chatId, string text, AlertConversation conversation, CancellationToken cancellationToken)
+    {
+        if (conversation.Step == AlertStep.Slug)
+        {
+            if (!SlugFormater.TryFormatSlug(text, out var slug))
+            {
+                await botClient.SendMessage(chatId: chatId, text: "Please send a valid Polymarket slug or Polymarket URL.", cancellationToken: cancellationToken);
+                return;
+            }
+
+            IReadOnlyList<MarketOption>? markets;
+            try
+            {
+                markets = await _polymarket.GetMarketsAsync(slug, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(exception, "Failed to load markets for {Slug}", slug);
+                await botClient.SendMessage(chatId: chatId, text: "Couldn't reach Polymarket. Please send the slug again.", cancellationToken: cancellationToken);
+                return;
+            }
+
+            var openMarkets = new List<MarketOption>();
+            if (markets is not null)
+            {
+                foreach (var market in markets)
+                {
+                    if (market.IsActive && !market.IsClosed && market.Outcomes.Count > 0)
+                    {
+                        openMarkets.Add(market);
+                        if (openMarkets.Count == 100)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (openMarkets.Count == 0)
+            {
+                if (markets is null)
+                {
+                    await botClient.SendMessage(chatId: chatId, text: "I couldn't find that event. Please send another slug.", cancellationToken: cancellationToken);
+                }
+                else
+                {
+                    await botClient.SendMessage(chatId: chatId, text: "That event has no open markets. Please send another slug.", cancellationToken: cancellationToken);
+                }
+                return;
+            }
+
+            conversation.Slug = slug;
+            conversation.Markets = openMarkets;
+            conversation.Step = AlertStep.Market;
+        }
+        else
+        {
+            var parseText = text.Trim().TrimEnd('%', '¢');
+            var validThreshold = decimal.TryParse(parseText, NumberStyles.Number, CultureInfo.InvariantCulture, out var threshold);
+            if (!validThreshold || threshold <= 0 || threshold >= 100)
+            {
+                await botClient.SendMessage(chatId: chatId, text: "Please enter a percentage between 0 and 100, for example 27.", cancellationToken: cancellationToken);
+                return;
+            }
+
+            conversation.Threshold = threshold / 100;
+            conversation.Step = AlertStep.Confirmation;
+        }
+
+        await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
+    }
+
+    private async Task HandleButtonAsync(ITelegramBotClient botClient, CallbackQuery callbackQuery, CancellationToken cancellationToken)
+    {
+        var message = callbackQuery.Message;
+        var data = callbackQuery.Data ?? "";
+
+        if (data.StartsWith("option_"))
+        {
+            await botClient.AnswerCallbackQuery(callbackQuery.Id, text: $"You selected {data}", cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (message is null || !_conversations.TryGetValue(message.Chat.Id, out var conversation) || conversation.PromptMessageId != message.Id)
+        {
+            await botClient.AnswerCallbackQuery(callbackQuery.Id, text: "These buttons are no longer active.", cancellationToken: cancellationToken);
+            return;
+        }
+
+        var chatId = message.Chat.Id;
+        var separatorIndex = data.IndexOf(':');
+        var value = "";
+        if (separatorIndex >= 0)
+        {
+            value = data[(separatorIndex + 1)..];
+        }
+
+        var index = -1;
+        int.TryParse(value, out index);
         await botClient.AnswerCallbackQuery(callbackQuery.Id, cancellationToken: cancellationToken);
 
-        await botClient.EditMessageReplyMarkup(
-            chatId: message.Chat.Id,
-            messageId: message.Id,
-            replyMarkup: null,
-            cancellationToken: cancellationToken);
-
-        await botClient.SendMessage(
-            chatId: message.Chat.Id,
-            text: confirmed ? "Saved, I’ll notify you." : "Alert cancelled.",
-            cancellationToken: cancellationToken);
-    }
-
-    private async Task HandleAlertResponse(ITelegramBotClient botClient, long chatId, string text, AlertConversation conversation, CancellationToken cancellationToken)
-    {
-        switch (conversation.Step)
+        if (conversation.Step == AlertStep.Market)
         {
-            case AlertStep.Slug:
-                if (!SlugFormater.TryFormatSlug(text, out _))
-                {
-                    await botClient.SendMessage(
-                        chatId: chatId,
-                        text: "Please send a valid Polymarket slug or Polymarket URL.",
-                        cancellationToken: cancellationToken);
-                    return;
-                }
-
-                conversation.Slug = text;
-                conversation.Step = AlertStep.Direction;
-
-                await botClient.SendMessage(
-                    chatId: chatId,
-                    text: "Should the alert trigger when the price is above or below?",
-                    cancellationToken: cancellationToken);
+            if (data.StartsWith("m:") && index >= 0 && index < conversation.Markets.Count)
+            {
+                conversation.Market = conversation.Markets[index];
+                conversation.Step = AlertStep.Outcome;
+            }
+            else
+            {
                 return;
-
-            case AlertStep.Direction:
-                var direction = text.Trim();
-                if (!direction.Equals("above", StringComparison.OrdinalIgnoreCase)
-                    && !direction.Equals("below", StringComparison.OrdinalIgnoreCase))
-                {
-                    await botClient.SendMessage(
-                        chatId: chatId,
-                        text: "Please reply with 'above' or 'below'.",
-                        cancellationToken: cancellationToken);
-                    return;
-                }
-
-                conversation.Direction = direction.ToLowerInvariant();
-                conversation.Step = AlertStep.Threshold;
-                await botClient.SendMessage(
-                    chatId: chatId,
-                    text: "What threshold number should trigger the alert?",
-                    cancellationToken: cancellationToken);
-                return;
-
-            case AlertStep.Threshold:
-                if (!decimal.TryParse(
-                    text,
-                    NumberStyles.Number,
-                    CultureInfo.InvariantCulture,
-                    out var threshold))
-                {
-                    await botClient.SendMessage(
-                        chatId: chatId,
-                        text: "Please enter a valid number.",
-                        cancellationToken: cancellationToken);
-                    return;
-                }
-
-                conversation.Threshold = threshold;
-                conversation.Step = AlertStep.Confirmation;
-                await SendConfirmationAsync(botClient, chatId, conversation, cancellationToken);
-                return;
+            }
         }
+        else if (conversation.Step == AlertStep.Outcome)
+        {
+            if (conversation.Market is not null && data.StartsWith("o:") && index >= 0 && index < conversation.Market.Outcomes.Count)
+            {
+                conversation.Outcome = conversation.Market.Outcomes[index];
+                conversation.Step = AlertStep.Direction;
+            }
+            else
+            {
+                return;
+            }
+        }
+        else if (conversation.Step == AlertStep.Direction)
+        {
+            if (data == "d:above" || data == "d:below")
+            {
+                conversation.Direction = value;
+                conversation.Step = AlertStep.Threshold;
+            }
+            else
+            {
+                return;
+            }
+        }
+        else if (conversation.Step == AlertStep.Confirmation)
+        {
+            if (data != "c:yes" && data != "c:no")
+            {
+                return;
+            }
+
+            _conversations.TryRemove(chatId, out _);
+            if (value == "yes")
+            {
+                _alertStore.Add(new SavedAlert(chatId, conversation.Slug!, conversation.Market!.Id, conversation.Market.Title, conversation.Outcome!, conversation.Direction!, conversation.Threshold!.Value));
+            }
+        }
+        else
+        {
+            return;
+        }
+
+        conversation.PromptMessageId = null;
+        await botClient.EditMessageReplyMarkup(chatId: chatId, messageId: message.Id, replyMarkup: null, cancellationToken: cancellationToken);
+
+        if (data.StartsWith("c:"))
+        {
+            if (value == "yes")
+            {
+                await botClient.SendMessage(chatId: chatId, text: "Saved, I’ll notify you.", cancellationToken: cancellationToken);
+            }
+            else
+            {
+                await botClient.SendMessage(chatId: chatId, text: "Alert cancelled.", cancellationToken: cancellationToken);
+            }
+            return;
+        }
+
+        await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
     }
 
-    private async Task SendConfirmationAsync(ITelegramBotClient botClient, long chatId, AlertConversation conversation, CancellationToken cancellationToken)
+    private async Task SendPromptAsync(ITelegramBotClient botClient, long chatId, AlertConversation conversation, CancellationToken cancellationToken)
     {
-        if (_confirmationMessageIds.TryRemove(chatId, out var previousMessageId))
+        string text;
+        InlineKeyboardMarkup? keyboard = null;
+
+        if (conversation.Step == AlertStep.Slug)
+        {
+            text = "Send the Polymarket slug or link.";
+        }
+        else if (conversation.Step == AlertStep.Market)
+        {
+            text = "Choose a market:";
+            var rows = new List<InlineKeyboardButton[]>();
+            for (var index = 0; index < conversation.Markets.Count; index++)
+            {
+                var market = conversation.Markets[index];
+                rows.Add(new[] { InlineKeyboardButton.WithCallbackData(market.Title, $"m:{index}") });
+            }
+            keyboard = new InlineKeyboardMarkup(rows);
+        }
+        else if (conversation.Step == AlertStep.Outcome)
+        {
+            text = $"{conversation.Market!.Title}\nChoose an outcome:";
+            var rows = new List<InlineKeyboardButton[]>();
+            for (var index = 0; index < conversation.Market.Outcomes.Count; index++)
+            {
+                var outcome = conversation.Market.Outcomes[index];
+                rows.Add(new[] { InlineKeyboardButton.WithCallbackData(outcome, $"o:{index}") });
+            }
+            keyboard = new InlineKeyboardMarkup(rows);
+        }
+        else if (conversation.Step == AlertStep.Direction)
+        {
+            text = "Alert when the price goes above or below?";
+            keyboard = new InlineKeyboardMarkup(new[] { new[] { InlineKeyboardButton.WithCallbackData("Above", "d:above"), InlineKeyboardButton.WithCallbackData("Below", "d:below") } });
+        }
+        else if (conversation.Step == AlertStep.Threshold)
+        {
+            text = "At what chance (%)? For example, 27 means a price of $0.27.";
+        }
+        else
+        {
+            text = $"Confirm this rule:\nEvent: {conversation.Slug}\nLink: https://polymarket.com/event/{conversation.Slug}\nMarket: {conversation.Market!.Title}\nOutcome: {conversation.Outcome}\n";
+            text += $"Alert: price {conversation.Direction} {conversation.Threshold!.Value.ToString(CultureInfo.InvariantCulture)}";
+            keyboard = new InlineKeyboardMarkup(new[] { new[] { InlineKeyboardButton.WithCallbackData("Yes", "c:yes"), InlineKeyboardButton.WithCallbackData("No", "c:no") } });
+        }
+
+        if (conversation.PromptMessageId is { } previousMessageId)
         {
             try
             {
@@ -258,29 +337,24 @@ public sealed class TelegramBotHostedService( ITelegramBotClient bot, ILogger<Te
             }
             catch (ApiRequestException exception)
             {
-                logger.LogWarning(exception, "Could not delete the previous confirmation");
+                _logger.LogWarning(exception, "Could not delete the previous prompt");
             }
         }
 
-        var confirmationMessage = await botClient.SendMessage(
-            chatId: chatId,
-            text: $"Confirm this rule:\nSlug/link: {conversation.Slug}\nAlert: price {conversation.Direction} {conversation.Threshold!.Value.ToString(CultureInfo.InvariantCulture)}",
-            replyMarkup: new InlineKeyboardMarkup(new[]
-            {
-                new[]
-                {
-                    InlineKeyboardButton.WithCallbackData("Yes", "yes"),
-                    InlineKeyboardButton.WithCallbackData("No", "no")
-                }
-            }),
-            cancellationToken: cancellationToken);
-        _confirmationMessageIds[chatId] = confirmationMessage.Id;
+        var sent = await botClient.SendMessage(chatId: chatId, text: text, replyMarkup: keyboard, cancellationToken: cancellationToken);
+        if (keyboard is null)
+        {
+            conversation.PromptMessageId = null;
+        }
+        else
+        {
+            conversation.PromptMessageId = sent.Id;
+        }
     }
 
     private Task HandlePollingErrorAsync(ITelegramBotClient botClient, Exception exception, CancellationToken cancellationToken)
     {
-        logger.LogError(exception, "Telegram bot polling failed");
-
+        _logger.LogError(exception, "Telegram bot polling failed");
         return Task.CompletedTask;
     }
 }

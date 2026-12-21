@@ -1,4 +1,3 @@
-
 using System.Text.RegularExpressions;
 
 namespace Mercury.Services;
@@ -17,40 +16,50 @@ public static class SlugFormater
         return slug;
     }
 
-    public static bool TryFormatSlug( string? input, out string slug)
+    public static bool TryFormatSlug(string? input, out string slug)
     {
         slug = string.Empty;
 
         if (string.IsNullOrWhiteSpace(input))
+        {
             return false;
+        }
 
         input = input.Trim();
 
         if (LooksLikeUrl(input))
         {
             if (!input.Contains("://"))
+            {
                 input = $"https://{input}";
+            }
 
             if (!Uri.TryCreate(input, UriKind.Absolute, out var uri))
+            {
                 return false;
+            }
 
-            if (uri.Scheme != Uri.UriSchemeHttps &&
-                uri.Scheme != Uri.UriSchemeHttp)
+            if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            {
                 return false;
+            }
 
-            if (uri.Host != "polymarket.com" &&
-                uri.Host != "www.polymarket.com")
+            if (uri.Host != "polymarket.com" && uri.Host != "www.polymarket.com")
+            {
                 return false;
+            }
 
-            var segments = uri.AbsolutePath
-                .Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
             if (segments.Length != 2)
+            {
                 return false;
+            }
 
-            if (segments[0] != "event" &&
-                segments[0] != "market")
+            if (segments[0] != "event" && segments[0] != "market" && segments[0] != "sports")
+            {
                 return false;
+            }
 
             input = segments[1];
         }
@@ -61,14 +70,26 @@ public static class SlugFormater
         }
 
         slug = input.ToLowerInvariant();
-
         return true;
     }
 
     private static bool LooksLikeUrl(string input)
     {
-        return input.Contains("://") ||
-               input.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
-               input.StartsWith("polymarket.com/", StringComparison.OrdinalIgnoreCase);
+        if (input.Contains("://"))
+        {
+            return true;
+        }
+
+        if (input.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (input.StartsWith("polymarket.com/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 }
