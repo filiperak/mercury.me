@@ -25,39 +25,46 @@ public class MarketMonitoringWorker : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            var alertsBySlug = new Dictionary<string, List<SavedAlert>>();
-
-            foreach (var alert in _alertStore.GetAll())
+            try
             {
-                if (!alertsBySlug.TryGetValue(alert.Slug, out var alerts))
+                var alerts = await _alertStore.GetAllAsync(stoppingToken);
+                var alertsBySlug = new Dictionary<string, List<SavedAlert>>();
+
+                foreach (var alert in alerts)
                 {
-                    alerts = new List<SavedAlert>();
-                    alertsBySlug.Add(alert.Slug, alerts);
+                    if (!alertsBySlug.TryGetValue(alert.Slug, out var slugAlerts))
+                    {
+                        slugAlerts = new List<SavedAlert>();
+                        alertsBySlug.Add(alert.Slug, slugAlerts);
+                    }
+                    slugAlerts.Add(alert);
                 }
 
-                alerts.Add(alert);
+                foreach (var entry in alertsBySlug)
+                {
+                    try
+                    {
+                        var markets = await _polymarket.GetMarketsAsync(entry.Key, stoppingToken);
+                        if (markets is null)
+                        {
+                            _logger.LogWarning("No Polymarket event found for {Slug}", entry.Key);
+                            continue;
+                        }
+
+                        foreach (var alert in entry.Value)
+                        {
+                            await CheckAlertAsync(alert, markets, stoppingToken);
+                        }
+                    }
+                    catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        _logger.LogError(exception, "Failed to check alerts for {Slug}", entry.Key);
+                    }
+                }
             }
-
-            foreach (var entry in alertsBySlug)
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                try
-                {
-                    var markets = await _polymarket.GetMarketsAsync(entry.Key, stoppingToken);
-                    if (markets is null)
-                    {
-                        _logger.LogWarning("No Polymarket event found for {Slug}", entry.Key);
-                        continue;
-                    }
-
-                    foreach (var alert in entry.Value)
-                    {
-                        await CheckAlertAsync(alert, markets, stoppingToken);
-                    }
-                }
-                catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
-                {
-                    _logger.LogError(exception, "Failed to check alerts for {Slug}", entry.Key);
-                }
+                _logger.LogError(exception, "Failed to load alerts");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
@@ -137,6 +144,6 @@ public class MarketMonitoringWorker : BackgroundService
             return;
         }
 
-        _alertStore.Remove(alert.Id);
+        await _alertStore.RemoveAsync(alert.Id, cancellationToken);
     }
 }

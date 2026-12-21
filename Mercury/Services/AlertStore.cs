@@ -1,24 +1,39 @@
-using System.Collections.Concurrent;
+using Mercury.Infrastructure.Persistence;
 using Mercury.Infrastructure.Telegram.Alerts;
+using Microsoft.EntityFrameworkCore;
 
 namespace Mercury.Services;
 
 public sealed class AlertStore
 {
-    private readonly ConcurrentDictionary<Guid, SavedAlert> _alerts = new();
+    private readonly IDbContextFactory<MercuryDbContext> _factory;
 
-    public void Add(SavedAlert alert)
+    public AlertStore(IDbContextFactory<MercuryDbContext> factory)
     {
-        _alerts[alert.Id] = alert;
+        _factory = factory;
     }
 
-    public void Remove(Guid id)
+    public async Task AddAsync(SavedAlert alert, CancellationToken cancellationToken)
     {
-        _alerts.TryRemove(id, out _);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        db.Alerts.Add(alert);
+        await db.SaveChangesAsync(cancellationToken);
     }
 
-    public IReadOnlyCollection<SavedAlert> GetAll()
+    public async Task RemoveAsync(Guid id, CancellationToken cancellationToken)
     {
-        return _alerts.Values.ToArray();
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var alert = await db.Alerts.FindAsync(new object[] { id }, cancellationToken);
+        if (alert is not null)
+        {
+            db.Alerts.Remove(alert);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    public async Task<IReadOnlyList<SavedAlert>> GetAllAsync(CancellationToken cancellationToken)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        return await db.Alerts.AsNoTracking().ToListAsync(cancellationToken);
     }
 }

@@ -31,13 +31,11 @@ public sealed class TelegramBotHostedService : BackgroundService
         var me = await _bot.GetMe(stoppingToken);
         _logger.LogInformation("Telegram bot {Username} started", me.Username);
         _bot.StartReceiving(HandleUpdateAsync, HandlePollingErrorAsync, new ReceiverOptions(), stoppingToken);
-
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
         }
-        catch (OperationCanceledException)
-            when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
     }
@@ -104,7 +102,6 @@ public sealed class TelegramBotHostedService : BackgroundService
             await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
             return;
         }
-
         await HandleTextAsync(botClient, chatId, messageText, conversation, cancellationToken);
     }
 
@@ -172,11 +169,9 @@ public sealed class TelegramBotHostedService : BackgroundService
                 await botClient.SendMessage(chatId: chatId, text: "Please enter a percentage between 0 and 100, for example 27.", cancellationToken: cancellationToken);
                 return;
             }
-
             conversation.Threshold = threshold / 100;
             conversation.Step = AlertStep.Confirmation;
         }
-
         await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
     }
 
@@ -184,7 +179,6 @@ public sealed class TelegramBotHostedService : BackgroundService
     {
         var message = callbackQuery.Message;
         var data = callbackQuery.Data ?? "";
-
         if (data.StartsWith("option_"))
         {
             await botClient.AnswerCallbackQuery(callbackQuery.Id, text: $"You selected {data}", cancellationToken: cancellationToken);
@@ -204,7 +198,6 @@ public sealed class TelegramBotHostedService : BackgroundService
         {
             value = data[(separatorIndex + 1)..];
         }
-
         var index = -1;
         int.TryParse(value, out index);
         await botClient.AnswerCallbackQuery(callbackQuery.Id, cancellationToken: cancellationToken);
@@ -252,11 +245,20 @@ public sealed class TelegramBotHostedService : BackgroundService
                 return;
             }
 
-            _conversations.TryRemove(chatId, out _);
             if (value == "yes")
             {
-                _alertStore.Add(new SavedAlert(chatId, conversation.Slug!, conversation.Market!.Id, conversation.Market.Title, conversation.Outcome!, conversation.Direction!, conversation.Threshold!.Value));
+                try
+                {
+                    await _alertStore.AddAsync(new SavedAlert(chatId, conversation.Slug!, conversation.Market!.Id, conversation.Market.Title, conversation.Outcome!, conversation.Direction!, conversation.Threshold!.Value), cancellationToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogError(exception, "Failed to save alert for {ChatId}", chatId);
+                    await botClient.SendMessage(chatId: chatId, text: "Couldn't save the alert. Press Yes to try again.", cancellationToken: cancellationToken);
+                    return;
+                }
             }
+            _conversations.TryRemove(chatId, out _);
         }
         else
         {
@@ -265,7 +267,6 @@ public sealed class TelegramBotHostedService : BackgroundService
 
         conversation.PromptMessageId = null;
         await botClient.EditMessageReplyMarkup(chatId: chatId, messageId: message.Id, replyMarkup: null, cancellationToken: cancellationToken);
-
         if (data.StartsWith("c:"))
         {
             if (value == "yes")
@@ -278,7 +279,6 @@ public sealed class TelegramBotHostedService : BackgroundService
             }
             return;
         }
-
         await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
     }
 
