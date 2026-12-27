@@ -12,9 +12,7 @@ public class SlugFormaterTests
     [TestCase("simple-slug", "simple-slug")]
     [TestCase("abc123", "abc123")]
     [TestCase("  btc-updown-5m-123  ", "btc-updown-5m-123")]
-    public void TryFormatSlug_ValidSlug_ReturnsFormattedSlug(
-        string input,
-        string expected)
+    public void TryFormatSlug_ValidSlug_ReturnsFormattedSlug(string input, string expected)
     {
         // Act
         var result = SlugFormater.TryFormatSlug(
@@ -26,27 +24,15 @@ public class SlugFormaterTests
         Assert.That(slug, Is.EqualTo(expected));
     }
 
-    [TestCase(
-        "https://polymarket.com/event/btc-updown-5m-123",
-        "btc-updown-5m-123")]
-    [TestCase(
-        "https://www.polymarket.com/event/btc-updown-5m-123",
-        "btc-updown-5m-123")]
-    [TestCase(
-        "polymarket.com/event/btc-updown-5m-123",
-        "btc-updown-5m-123")]
-    [TestCase(
-        "https://polymarket.com/market/btc-updown-5m-123",
-        "btc-updown-5m-123")]
-    public void TryFormatSlug_ValidUrl_ReturnsSlug(
-        string input,
-        string expected)
+    [TestCase("https://polymarket.com/event/btc-updown-5m-123", "btc-updown-5m-123")]
+    [TestCase("https://www.polymarket.com/event/btc-updown-5m-123", "btc-updown-5m-123")]
+    [TestCase("polymarket.com/event/btc-updown-5m-123", "btc-updown-5m-123")]
+    [TestCase("https://polymarket.com/market/btc-updown-5m-123","btc-updown-5m-123")]
+    [TestCase("https://polymarket.com/sports/epl/epl-hul-liv-2026-12-26","epl-hul-liv-2026-12-26")]
+    public void TryFormatSlug_ValidUrl_ReturnsSlug(string input, string expected)
     {
-        var result = SlugFormater.TryFormatSlug(
-            input,
-            out var slug);
+        var result = SlugFormater.TryFormatSlug(input, out var slug);
 
-       
         Assert.That(result, Is.True);
         Assert.That(slug, Is.EqualTo(expected));
     }
@@ -63,8 +49,7 @@ public class SlugFormaterTests
     [TestCase("https://polymarket.com/invalid/something")]
     [TestCase("https://polymarket.com/event/")]
     [TestCase("https://polymarket.com/event/something/extra")]
-    public void TryFormatSlug_InvalidInput_ReturnsFalse(
-        string input)
+    public void TryFormatSlug_InvalidInput_ReturnsFalse(string input)
     {
         var result = SlugFormater.TryFormatSlug(
             input,
