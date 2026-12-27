@@ -51,17 +51,33 @@ public static class SlugFormater
 
             var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
-            if (segments.Length != 2)
+            if (segments.Length == 0)
             {
                 return false;
             }
 
-            if (segments[0] != "event" && segments[0] != "market" && segments[0] != "sports")
+            switch (segments[0])
             {
-                return false;
-            }
+                case "event":
+                case "market":
+                    if (segments.Length != 2)
+                    {
+                        return false;
+                    }
+                    input = segments[1];
+                    break;
 
-            input = segments[1];
+                case "sports":
+                    if (segments.Length != 3)
+                    {
+                        return false;
+                    }
+                    input = segments[2];
+                    break;
+
+                default:
+                    return false;
+            }
         }
 
         if (!SlugPattern.IsMatch(input))

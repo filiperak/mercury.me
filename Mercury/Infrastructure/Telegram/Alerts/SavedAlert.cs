@@ -2,10 +2,6 @@ namespace Mercury.Infrastructure.Telegram.Alerts;
 
 public sealed class SavedAlert
 {
-    public SavedAlert()
-    {
-    }
-
     public SavedAlert(long chatId, string slug, string marketId, string marketTitle, string outcome, string direction, decimal threshold)
     {
         ChatId = chatId;

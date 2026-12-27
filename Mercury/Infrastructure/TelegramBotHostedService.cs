@@ -76,19 +76,19 @@ public sealed class TelegramBotHostedService : BackgroundService
         {
             var keyboard = new InlineKeyboardMarkup(new[]
             {
-                new[] { InlineKeyboardButton.WithCallbackData("Option 1", "option_1") },
-                new[] { InlineKeyboardButton.WithCallbackData("Option 2", "option_2") },
-                new[] { InlineKeyboardButton.WithCallbackData("Option 3", "option_3") }
+                new[] { InlineKeyboardButton.WithCallbackData("Create alert", "start:alert") }
             });
-            await botClient.SendMessage(chatId: chatId, text: "Hello! Welcome to Mercury.\n\nPlease choose an option:", replyMarkup: keyboard, cancellationToken: cancellationToken);
+            await botClient.SendMessage(
+                chatId: chatId,
+                text: "👋 Welcome to Mercury\n\nI watch Polymarket and message you when a price hits your target.\n\nExample: \"Tell me when Yes on 25 bps increase goes above 60%.\"\n\nCommands:\n/alert – create an alert\n/cancel – stop the one you're creating\n\nEach alert fires once, then it's removed.",
+                replyMarkup: keyboard,
+                cancellationToken: cancellationToken);
             return;
         }
 
         if (command == "/alert")
         {
-            var started = new AlertConversation(AlertStep.Slug);
-            _conversations[chatId] = started;
-            await SendPromptAsync(botClient, chatId, started, cancellationToken);
+            await StartAlertAsync(botClient, chatId, cancellationToken);
             return;
         }
 
@@ -103,6 +103,13 @@ public sealed class TelegramBotHostedService : BackgroundService
             return;
         }
         await HandleTextAsync(botClient, chatId, messageText, conversation, cancellationToken);
+    }
+
+    private async Task StartAlertAsync(ITelegramBotClient botClient, long chatId, CancellationToken cancellationToken)
+    {
+        var conversation = new AlertConversation(AlertStep.Slug);
+        _conversations[chatId] = conversation;
+        await SendPromptAsync(botClient, chatId, conversation, cancellationToken);
     }
 
     private async Task HandleTextAsync(ITelegramBotClient botClient, long chatId, string text, AlertConversation conversation, CancellationToken cancellationToken)
@@ -179,9 +186,14 @@ public sealed class TelegramBotHostedService : BackgroundService
     {
         var message = callbackQuery.Message;
         var data = callbackQuery.Data ?? "";
-        if (data.StartsWith("option_"))
+
+        if (data == "start:alert")
         {
-            await botClient.AnswerCallbackQuery(callbackQuery.Id, text: $"You selected {data}", cancellationToken: cancellationToken);
+            await botClient.AnswerCallbackQuery(callbackQuery.Id, cancellationToken: cancellationToken);
+            if (message is not null)
+            {
+                await StartAlertAsync(botClient, message.Chat.Id, cancellationToken);
+            }
             return;
         }
 
